@@ -210,6 +210,9 @@ export class Application<R extends Renderer = Renderer>
      */
     public renderer: R;
 
+    /** Application plugins whose initialization has started for this instance. */
+    private readonly _plugins: ApplicationPlugin[] = [];
+
     /** Create new Application instance */
     constructor();
 
@@ -256,6 +259,7 @@ export class Application<R extends Renderer = Renderer>
         // install plugins here
         Application._plugins.forEach((plugin) =>
         {
+            this._plugins.push(plugin);
             plugin.init.call(this, options);
         });
     }
@@ -411,21 +415,62 @@ export class Application<R extends Renderer = Renderer>
      */
     public destroy(rendererDestroyOptions: RendererDestroyOptions = false, options: DestroyOptions = false): void
     {
-        // Destroy plugins in the opposite order
-        // which they were constructed
-        const plugins = Application._plugins.slice(0);
+        const cleanupErrors: unknown[] = [];
+        const plugins = this._plugins.splice(0).reverse();
 
-        plugins.reverse();
         plugins.forEach((plugin) =>
         {
-            plugin.destroy.call(this);
+            try
+            {
+                plugin.destroy.call(this);
+            }
+            catch (error)
+            {
+                cleanupErrors.push(error);
+            }
         });
 
-        this.stage.destroy(options);
+        const stage = this.stage;
+
         this.stage = null;
 
-        this.renderer.destroy(rendererDestroyOptions);
+        if (stage)
+        {
+            try
+            {
+                stage.destroy(options);
+            }
+            catch (error)
+            {
+                cleanupErrors.push(error);
+            }
+        }
+
+        const renderer = this.renderer;
+
         this.renderer = null;
+
+        if (renderer)
+        {
+            try
+            {
+                renderer.destroy(rendererDestroyOptions);
+            }
+            catch (error)
+            {
+                cleanupErrors.push(error);
+            }
+        }
+
+        if (cleanupErrors.length === 1)
+        {
+            throw cleanupErrors[0];
+        }
+
+        if (cleanupErrors.length > 1)
+        {
+            throw new AggregateError(cleanupErrors, 'Application cleanup failed.');
+        }
     }
 }
 

@@ -171,7 +171,26 @@ export async function autoDetectRenderer(options: Partial<AutoDetectOptions>): P
 
     const renderer = new RendererClass();
 
-    await renderer.init(finalOptions);
+    try
+    {
+        await renderer.init(finalOptions);
+    }
+    catch (initError)
+    {
+        try
+        {
+            renderer.destroy({ removeView: false, releaseGlobalResources: false });
+        }
+        catch (cleanupError)
+        {
+            throw new AggregateError(
+                [initError, cleanupError],
+                'Renderer initialization failed and its partial resources could not be fully cleaned up.'
+            );
+        }
+
+        throw initError;
+    }
 
     return renderer;
 }

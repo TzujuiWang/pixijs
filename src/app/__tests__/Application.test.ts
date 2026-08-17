@@ -48,6 +48,45 @@ describe('Application', () =>
             expect(app.renderer).toBeNull();
         });
 
+        it('should destroy safely before initialization', () =>
+        {
+            const app = new Application();
+
+            expect(() => app.destroy()).not.toThrow();
+            expect(app.stage).toBeNull();
+            expect(app.renderer).toBeNull();
+        });
+
+        it('should destroy a plugin whose initialization throws', async () =>
+        {
+            const initError = new Error('plugin init failed');
+            const plugin = {
+                init: jest.fn(() =>
+                {
+                    throw initError;
+                }),
+                destroy: jest.fn(),
+            };
+            const extension = { type: ExtensionType.Application, ref: plugin };
+            const app = new Application();
+
+            extensions.add(extension);
+
+            try
+            {
+                await expect(app.init()).rejects.toBe(initError);
+                expect(() => app.destroy()).not.toThrow();
+                expect(plugin.init).toHaveBeenCalledOnce();
+                expect(plugin.destroy).toHaveBeenCalledOnce();
+                expect(app.stage).toBeNull();
+                expect(app.renderer).toBeNull();
+            }
+            finally
+            {
+                extensions.remove(extension);
+            }
+        });
+
         it('register a new plugin, then destroy it', async () =>
         {
             const plugin = {
@@ -66,6 +105,113 @@ describe('Application', () =>
             expect(plugin.destroy).toHaveBeenCalledOnce();
 
             extensions.remove(extension);
+        });
+
+        it('attempts stage and renderer cleanup after a plugin destroy fault', async () =>
+        {
+            const cleanupError = new Error('plugin cleanup failed');
+            const plugin = {
+                init: jest.fn(),
+                destroy: jest.fn(() =>
+                {
+                    throw cleanupError;
+                }),
+            };
+            const extension = { type: ExtensionType.Application, ref: plugin };
+
+            extensions.add(extension);
+
+            try
+            {
+                const app = await getApp();
+                const stageDestroy = jest.spyOn(app.stage, 'destroy');
+                const rendererDestroy = jest.spyOn(app.renderer, 'destroy');
+
+                expect(() => app.destroy()).toThrow(cleanupError);
+                expect(plugin.destroy).toHaveBeenCalledOnce();
+                expect(stageDestroy).toHaveBeenCalledOnce();
+                expect(rendererDestroy).toHaveBeenCalledOnce();
+                expect(app.stage).toBeNull();
+                expect(app.renderer).toBeNull();
+            }
+            finally
+            {
+                extensions.remove(extension);
+            }
+        });
+
+        it('aggregates cleanup faults after attempting every owner in stable order', async () =>
+        {
+            const firstPluginError = new Error('first plugin cleanup failed');
+            const secondPluginError = new Error('second plugin cleanup failed');
+            const stageError = new Error('stage cleanup failed');
+            const rendererError = new Error('renderer cleanup failed');
+            const destroyOrder: string[] = [];
+            const firstPlugin = {
+                init: jest.fn(),
+                destroy: jest.fn(() =>
+                {
+                    destroyOrder.push('first-plugin');
+                    throw firstPluginError;
+                }),
+            };
+            const secondPlugin = {
+                init: jest.fn(),
+                destroy: jest.fn(() =>
+                {
+                    destroyOrder.push('second-plugin');
+                    throw secondPluginError;
+                }),
+            };
+            const firstExtension = { type: ExtensionType.Application, ref: firstPlugin };
+            const secondExtension = { type: ExtensionType.Application, ref: secondPlugin };
+            let caughtError: unknown;
+
+            extensions.add(firstExtension, secondExtension);
+
+            try
+            {
+                const app = await getApp();
+                const destroyStage = app.stage.destroy.bind(app.stage);
+                const destroyRenderer = app.renderer.destroy.bind(app.renderer);
+
+                jest.spyOn(app.stage, 'destroy').mockImplementation((options) =>
+                {
+                    destroyOrder.push('stage');
+                    destroyStage(options);
+                    throw stageError;
+                });
+                jest.spyOn(app.renderer, 'destroy').mockImplementation((options) =>
+                {
+                    destroyOrder.push('renderer');
+                    destroyRenderer(options);
+                    throw rendererError;
+                });
+
+                try
+                {
+                    app.destroy();
+                }
+                catch (error)
+                {
+                    caughtError = error;
+                }
+
+                expect(caughtError).toBeInstanceOf(AggregateError);
+                expect((caughtError as AggregateError).errors).toEqual([
+                    secondPluginError,
+                    firstPluginError,
+                    stageError,
+                    rendererError,
+                ]);
+                expect(destroyOrder).toEqual(['second-plugin', 'first-plugin', 'stage', 'renderer']);
+                expect(() => app.destroy()).not.toThrow();
+                expect(destroyOrder).toEqual(['second-plugin', 'first-plugin', 'stage', 'renderer']);
+            }
+            finally
+            {
+                extensions.remove(firstExtension, secondExtension);
+            }
         });
 
         it('should remove canvas when destroyed', async () =>
