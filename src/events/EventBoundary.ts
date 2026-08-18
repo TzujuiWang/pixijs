@@ -159,6 +159,7 @@ export class EventBoundary
         this.mapPointerOver = this.mapPointerOver.bind(this);
         this.mapPointerUp = this.mapPointerUp.bind(this);
         this.mapPointerUpOutside = this.mapPointerUpOutside.bind(this);
+        this.mapPointerCancel = this.mapPointerCancel.bind(this);
         this.mapWheel = this.mapWheel.bind(this);
 
         this.mappingTable = {};
@@ -169,6 +170,7 @@ export class EventBoundary
         this.addEventMapping('pointerover', this.mapPointerOver);
         this.addEventMapping('pointerup', this.mapPointerUp);
         this.addEventMapping('pointerupoutside', this.mapPointerUpOutside);
+        this.addEventMapping('pointercancel', this.mapPointerCancel);
         this.addEventMapping('wheel', this.mapWheel);
     }
 
@@ -972,6 +974,12 @@ export class EventBoundary
         }
 
         const now = performance.now();
+        const trackingData = this.trackingData(from.pointerId);
+        const pressTargetPath = trackingData.pressTargetsByButton[from.button];
+
+        // A completed press must not remain eligible for a later cancellation.
+        delete trackingData.pressTargetsByButton[from.button];
+
         const e = this.createPointerEvent(from);
 
         this.dispatchEvent(e, 'pointerup');
@@ -987,8 +995,7 @@ export class EventBoundary
             this.dispatchEvent(e, isRightButton ? 'rightup' : 'mouseup');
         }
 
-        const trackingData = this.trackingData(from.pointerId);
-        const pressTarget = this.findMountedTarget(trackingData.pressTargetsByButton[from.button]);
+        const pressTarget = this.findMountedTarget(pressTargetPath);
 
         let clickTarget = pressTarget;
 
@@ -1017,8 +1024,6 @@ export class EventBoundary
 
                 currentTarget = currentTarget.parent;
             }
-
-            delete trackingData.pressTargetsByButton[from.button];
 
             // currentTarget is the most specific ancestor holding both the pointerdown and pointerup
             // targets. That is - it's our click target!
@@ -1101,7 +1106,11 @@ export class EventBoundary
         }
 
         const trackingData = this.trackingData(from.pointerId);
-        const pressTarget = this.findMountedTarget(trackingData.pressTargetsByButton[from.button]);
+        const pressTargetPath = trackingData.pressTargetsByButton[from.button];
+
+        delete trackingData.pressTargetsByButton[from.button];
+
+        const pressTarget = this.findMountedTarget(pressTargetPath);
         const e = this.createPointerEvent(from);
 
         if (pressTarget)
@@ -1125,11 +1134,61 @@ export class EventBoundary
 
                 currentTarget = currentTarget.parent;
             }
-
-            delete trackingData.pressTargetsByButton[from.button];
         }
 
         this.freeEvent(e);
+    }
+
+    /**
+     * Maps an upstream `pointercancel` event to one bubbling cancellation event per distinct, still-mounted
+     * original press target. Touch pointers also receive the corresponding `touchcancel` event.
+     * @param from - The upstream `pointercancel` event.
+     */
+    protected mapPointerCancel(from: FederatedEvent): void
+    {
+        if (!(from instanceof FederatedPointerEvent))
+        {
+            // #if _DEBUG
+            warn('EventBoundary cannot map a non-pointer event as a pointer event');
+            // #endif
+
+            return;
+        }
+
+        const trackingData = this.trackingData(from.pointerId);
+        const pressTargets = Object.values(trackingData.pressTargetsByButton);
+        const targets: Container[] = [];
+
+        for (let i = 0; i < pressTargets.length; i++)
+        {
+            const propagationPath = pressTargets[i];
+            const target = propagationPath?.[propagationPath.length - 1];
+
+            // A cancellation must not be retargeted to an ancestor when the original press target was unmounted.
+            if (target && this.findMountedTarget(propagationPath) === target && !targets.includes(target))
+            {
+                targets.push(target);
+            }
+        }
+
+        for (let i = 0; i < targets.length; i++)
+        {
+            const e = this.createPointerEvent(from, 'pointercancel', targets[i]);
+
+            this.dispatchEvent(e, 'pointercancel');
+
+            if (e.pointerType === 'touch')
+            {
+                this.dispatchEvent(e, 'touchcancel');
+            }
+
+            this.freeEvent(e);
+        }
+
+        for (const button in trackingData.pressTargetsByButton)
+        {
+            delete trackingData.pressTargetsByButton[button];
+        }
     }
 
     /**

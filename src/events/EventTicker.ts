@@ -1,6 +1,3 @@
-import { UPDATE_PRIORITY } from '../ticker/const';
-import { Ticker } from '../ticker/Ticker';
-
 import type { EventSystem } from './EventSystem';
 
 /** @advanced */
@@ -13,9 +10,8 @@ class EventsTickerClass
     /** The frequency that fake events will be fired. */
     public interactionFrequency = 10;
 
-    private _deltaTime = 0;
     private _didMove = false;
-    private _tickerAdded = false;
+    private _schedulerId: number | null = null;
     private _pauseUpdate = true;
 
     /**
@@ -27,9 +23,8 @@ class EventsTickerClass
         this.removeTickerListener();
         this.events = events;
         this.interactionFrequency = 10;
-        this._deltaTime = 0;
         this._didMove = false;
-        this._tickerAdded = false;
+        this._schedulerId = null;
         this._pauseUpdate = true;
     }
 
@@ -47,27 +42,28 @@ class EventsTickerClass
     /** Adds the ticker listener. */
     public addTickerListener(): void
     {
-        if (this._tickerAdded || !this.domElement)
+        if (this._schedulerId !== null || !this.domElement)
         {
             return;
         }
 
-        Ticker.system.add(this._tickerUpdate, this, UPDATE_PRIORITY.INTERACTION);
-
-        this._tickerAdded = true;
+        this._schedulerId = this.events.renderer.scheduler.repeat(
+            () => this._tickerUpdate(),
+            this.interactionFrequency,
+            false,
+        );
     }
 
     /** Removes the ticker listener. */
     public removeTickerListener(): void
     {
-        if (!this._tickerAdded)
+        if (this._schedulerId === null)
         {
             return;
         }
 
-        Ticker.system.remove(this._tickerUpdate, this);
-
-        this._tickerAdded = false;
+        this.events.renderer.scheduler.cancel(this._schedulerId);
+        this._schedulerId = null;
     }
 
     /** Sets flag to not fire extra events when the user has already moved there mouse */
@@ -115,20 +111,10 @@ class EventsTickerClass
      * Updates the state of interactive objects if at least {@link interactionFrequency}
      * milliseconds have passed since the last invocation.
      *
-     * Invoked by a throttled ticker update from {@link Ticker.system}.
-     * @param ticker - The throttled ticker.
+     * Invoked by a repeating task from the owning renderer scheduler.
      */
-    private _tickerUpdate(ticker: Ticker): void
+    private _tickerUpdate(): void
     {
-        this._deltaTime += ticker.deltaTime;
-
-        if (this._deltaTime < this.interactionFrequency)
-        {
-            return;
-        }
-
-        this._deltaTime = 0;
-
         this._update();
     }
 
@@ -138,9 +124,8 @@ class EventsTickerClass
         this.removeTickerListener();
         this.events = null;
         this.domElement = null;
-        this._deltaTime = 0;
         this._didMove = false;
-        this._tickerAdded = false;
+        this._schedulerId = null;
         this._pauseUpdate = true;
     }
 }

@@ -5,6 +5,7 @@ import '../init';
 import { getApp, getWebGLRenderer } from '@test-utils';
 import { Rectangle } from '~/maths';
 import { Container, Graphics } from '~/scene';
+import { Ticker } from '~/ticker/Ticker';
 
 import type { RendererOptions } from '~/rendering';
 
@@ -122,6 +123,11 @@ describe('EventSystem', () =>
     beforeAll(async () =>
     {
         await getApp();
+    });
+
+    afterEach(() =>
+    {
+        jest.restoreAllMocks();
     });
 
     // Share WebGL context for performance
@@ -685,6 +691,280 @@ describe('EventSystem', () =>
         renderer.events['_onPointerUp'](e);
 
         expect(eventSpy).toHaveBeenCalledOnce();
+    });
+
+    it('should dispatch pointercancel once and prevent every late activation terminal', async () =>
+    {
+        const renderer = await createRenderer(undefined, undefined, { schedulerUpdateMode: 'render' });
+        const [stage, graphics] = createScene(false);
+        const pointerCancelSpy = jest.fn();
+        const pointerUpOutsideSpy = jest.fn();
+        const clickSpy = jest.fn();
+        const tapSpy = jest.fn();
+        const pointerTapSpy = jest.fn();
+
+        renderer.render(stage);
+        graphics.on('pointercancel', pointerCancelSpy);
+        graphics.on('pointerupoutside', pointerUpOutsideSpy);
+        graphics.on('click', clickSpy);
+        graphics.on('tap', tapSpy);
+        graphics.on('pointertap', pointerTapSpy);
+
+        renderer.events['_onPointerDown'](
+            new PointerEvent('pointerdown', {
+                button: 0,
+                clientX: 25,
+                clientY: 25,
+                pointerId: 7,
+                pointerType: 'mouse',
+            })
+        );
+        renderer.events.features.click = false;
+        renderer.events['_onPointerCancel'](
+            new PointerEvent('pointercancel', {
+                button: 0,
+                clientX: 25,
+                clientY: 25,
+                pointerId: 7,
+                pointerType: 'mouse',
+            })
+        );
+        renderer.events.features.click = true;
+
+        const lateUp = new PointerEvent('pointerup', {
+            button: 0,
+            clientX: 25,
+            clientY: 25,
+            pointerId: 7,
+            pointerType: 'mouse',
+        });
+
+        Object.defineProperty(lateUp, 'target', { value: renderer.canvas });
+        renderer.events['_onPointerUp'](lateUp);
+
+        expect(pointerCancelSpy).toHaveBeenCalledOnce();
+        expect(pointerUpOutsideSpy).not.toHaveBeenCalled();
+        expect(clickSpy).not.toHaveBeenCalled();
+        expect(tapSpy).not.toHaveBeenCalled();
+        expect(pointerTapSpy).not.toHaveBeenCalled();
+    });
+
+    it('should cancel each distinct mounted press target once and clear an unmounted target without delivery', async () =>
+    {
+        const renderer = await createRenderer(undefined, undefined, { schedulerUpdateMode: 'render' });
+        const stage = new Container();
+        const first = new Graphics()
+            .beginPath()
+            .rect(0, 0, 50, 50)
+            .fill(0xFFFFFF)
+            .closePath();
+        const second = new Graphics()
+            .beginPath()
+            .rect(50, 0, 50, 50)
+            .fill(0xFFFFFF)
+            .closePath();
+        const firstCancelSpy = jest.fn();
+        const secondCancelSpy = jest.fn();
+
+        first.eventMode = 'static';
+        second.eventMode = 'static';
+        stage.addChild(first, second);
+        renderer.render(stage);
+        first.on('pointercancel', firstCancelSpy);
+        second.on('pointercancel', secondCancelSpy);
+
+        renderer.events['_onPointerDown'](
+            new PointerEvent('pointerdown', {
+                button: 0,
+                clientX: 25,
+                clientY: 25,
+                pointerId: 8,
+                pointerType: 'mouse',
+            })
+        );
+        renderer.events['_onPointerDown'](
+            new PointerEvent('pointerdown', {
+                button: 2,
+                clientX: 75,
+                clientY: 25,
+                pointerId: 8,
+                pointerType: 'mouse',
+            })
+        );
+        renderer.events['_onPointerCancel'](
+            new PointerEvent('pointercancel', {
+                clientX: 75,
+                clientY: 25,
+                pointerId: 8,
+                pointerType: 'mouse',
+            })
+        );
+
+        expect(firstCancelSpy).toHaveBeenCalledOnce();
+        expect(secondCancelSpy).toHaveBeenCalledOnce();
+
+        renderer.events['_onPointerDown'](
+            new PointerEvent('pointerdown', {
+                button: 0,
+                clientX: 25,
+                clientY: 25,
+                pointerId: 9,
+                pointerType: 'mouse',
+            })
+        );
+        renderer.events['_onPointerDown'](
+            new PointerEvent('pointerdown', {
+                button: 2,
+                clientX: 25,
+                clientY: 25,
+                pointerId: 9,
+                pointerType: 'mouse',
+            })
+        );
+        renderer.events['_onPointerCancel'](
+            new PointerEvent('pointercancel', {
+                clientX: 25,
+                clientY: 25,
+                pointerId: 9,
+                pointerType: 'mouse',
+            })
+        );
+
+        expect(firstCancelSpy).toHaveBeenCalledTimes(2);
+        expect(secondCancelSpy).toHaveBeenCalledOnce();
+
+        renderer.events['_onPointerDown'](
+            new PointerEvent('pointerdown', {
+                button: 0,
+                clientX: 25,
+                clientY: 25,
+                pointerId: 10,
+                pointerType: 'mouse',
+            })
+        );
+        first.removeFromParent();
+        renderer.events['_onPointerCancel'](
+            new PointerEvent('pointercancel', {
+                clientX: 25,
+                clientY: 25,
+                pointerId: 10,
+                pointerType: 'mouse',
+            })
+        );
+
+        expect(firstCancelSpy).toHaveBeenCalledTimes(2);
+        expect(secondCancelSpy).toHaveBeenCalledOnce();
+    });
+
+    it('should clear a completed press before a later cancellation', async () =>
+    {
+        const renderer = await createRenderer(undefined, undefined, { schedulerUpdateMode: 'render' });
+        const [stage, graphics] = createScene(false);
+        const cancelSpy = jest.fn();
+
+        renderer.render(stage);
+        graphics.on('pointercancel', cancelSpy);
+
+        renderer.events['_onPointerDown'](
+            new PointerEvent('pointerdown', {
+                clientX: 25,
+                clientY: 25,
+                pointerId: 11,
+                pointerType: 'mouse',
+            })
+        );
+        const up = new PointerEvent('pointerup', {
+            clientX: 25,
+            clientY: 25,
+            pointerId: 11,
+            pointerType: 'mouse',
+        });
+
+        Object.defineProperty(up, 'target', { value: renderer.canvas });
+        renderer.events['_onPointerUp'](up);
+        renderer.events['_onPointerCancel'](
+            new PointerEvent('pointercancel', {
+                clientX: 25,
+                clientY: 25,
+                pointerId: 11,
+                pointerType: 'mouse',
+            })
+        );
+
+        expect(cancelSpy).not.toHaveBeenCalled();
+    });
+
+    it('should normalize touchcancel and suppress touch activation terminals', async () =>
+    {
+        const renderer = await createRenderer(undefined, false, { schedulerUpdateMode: 'render' });
+        const [stage, graphics] = createScene(false);
+        const pointerCancelSpy = jest.fn();
+        const touchCancelSpy = jest.fn();
+        const touchEndSpy = jest.fn();
+        const tapSpy = jest.fn();
+        const touch = (type: string) => new TouchEvent(type, {
+            changedTouches: [new Touch({
+                identifier: 3,
+                target: renderer.canvas as EventTarget,
+                clientX: 25,
+                clientY: 25,
+            })],
+        });
+
+        renderer.render(stage);
+        graphics.on('pointercancel', pointerCancelSpy);
+        graphics.on('touchcancel', touchCancelSpy);
+        graphics.on('touchend', touchEndSpy);
+        graphics.on('tap', tapSpy);
+
+        renderer.events['_onPointerDown'](touch('touchstart'));
+        renderer.events['_onPointerCancel'](touch('touchcancel'));
+        renderer.events['_onPointerUp'](touch('touchend'));
+
+        expect(pointerCancelSpy).toHaveBeenCalledOnce();
+        expect(touchCancelSpy).toHaveBeenCalledOnce();
+        expect(touchEndSpy).not.toHaveBeenCalled();
+        expect(tapSpy).not.toHaveBeenCalled();
+    });
+
+    it('should bind and remove cancel listeners symmetrically through the renderer scheduler', async () =>
+    {
+        const systemGetter = jest.spyOn(Ticker, 'system', 'get');
+        const globalAdd = jest.spyOn(globalThis, 'addEventListener');
+        const globalRemove = jest.spyOn(globalThis, 'removeEventListener');
+        const renderer = await createRenderer(undefined, undefined, { schedulerUpdateMode: 'render' });
+        const schedulerRepeat = jest.spyOn(renderer.scheduler, 'repeat');
+        const schedulerCancel = jest.spyOn(renderer.scheduler, 'cancel');
+        const target = document.createElement('canvas');
+        const targetAdd = jest.spyOn(target, 'addEventListener');
+        const targetRemove = jest.spyOn(target, 'removeEventListener');
+
+        renderer.events.setTargetElement(target);
+
+        expect(schedulerRepeat).toHaveBeenCalledWith(expect.any(Function), 10, false);
+        expect(systemGetter).not.toHaveBeenCalled();
+        expect(globalAdd).toHaveBeenCalledWith('pointercancel', expect.any(Function), true);
+
+        renderer.events.setTargetElement(null);
+
+        expect(schedulerCancel).toHaveBeenCalledTimes(2);
+        expect(globalRemove).toHaveBeenCalledWith('pointercancel', expect.any(Function), true);
+        expect(targetAdd).toHaveBeenCalledWith('pointerdown', expect.any(Function), true);
+        expect(targetRemove).toHaveBeenCalledWith('pointerdown', expect.any(Function), true);
+    });
+
+    it('should bind and remove touchcancel on the canvas in the touch fallback', async () =>
+    {
+        const renderer = await createRenderer(undefined, false, { schedulerUpdateMode: 'render' });
+        const target = document.createElement('canvas');
+        const targetAdd = jest.spyOn(target, 'addEventListener');
+        const targetRemove = jest.spyOn(target, 'removeEventListener');
+
+        renderer.events.setTargetElement(target);
+        renderer.events.setTargetElement(null);
+
+        expect(targetAdd).toHaveBeenCalledWith('touchcancel', expect.any(Function), true);
+        expect(targetRemove).toHaveBeenCalledWith('touchcancel', expect.any(Function), true);
     });
 
     // eslint-disable-next-line jest/no-done-callback
