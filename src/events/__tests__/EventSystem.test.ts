@@ -749,6 +749,75 @@ describe('EventSystem', () =>
         expect(pointerTapSpy).not.toHaveBeenCalled();
     });
 
+    it('should clear press tracking before propagating a throwing pointercancel listener', async () =>
+    {
+        const renderer = await createRenderer(undefined, undefined, { schedulerUpdateMode: 'render' });
+        const [stage, graphics] = createScene(false);
+        const sentinel = new Error('pointercancel sentinel');
+        const throwingListener = () =>
+        {
+            throw sentinel;
+        };
+        const clickSpy = jest.fn();
+        const tapSpy = jest.fn();
+        const pointerTapSpy = jest.fn();
+
+        renderer.render(stage);
+        graphics.on('pointercancel', throwingListener);
+        graphics.on('click', clickSpy);
+        graphics.on('tap', tapSpy);
+        graphics.on('pointertap', pointerTapSpy);
+
+        renderer.events['_onPointerDown'](
+            new PointerEvent('pointerdown', {
+                button: 0,
+                clientX: 25,
+                clientY: 25,
+                pointerId: 12,
+                pointerType: 'mouse',
+            })
+        );
+
+        let thrown: unknown;
+
+        try
+        {
+            renderer.events['_onPointerCancel'](
+                new PointerEvent('pointercancel', {
+                    button: 0,
+                    clientX: 25,
+                    clientY: 25,
+                    pointerId: 12,
+                    pointerType: 'mouse',
+                })
+            );
+        }
+        catch (error)
+        {
+            thrown = error;
+        }
+
+        expect(thrown).toBe(sentinel);
+
+        graphics.off('pointercancel', throwingListener);
+
+        const lateUp = new PointerEvent('pointerup', {
+            button: 0,
+            clientX: 25,
+            clientY: 25,
+            pointerId: 12,
+            pointerType: 'mouse',
+        });
+
+        Object.defineProperty(lateUp, 'target', { value: renderer.canvas });
+        renderer.events['_onPointerUp'](lateUp);
+
+        expect(clickSpy).not.toHaveBeenCalled();
+        expect(tapSpy).not.toHaveBeenCalled();
+        expect(pointerTapSpy).not.toHaveBeenCalled();
+        expect(renderer.events.rootBoundary['trackingData'](12).pressTargetsByButton).toEqual({});
+    });
+
     it('should cancel each distinct mounted press target once and clear an unmounted target without delivery', async () =>
     {
         const renderer = await createRenderer(undefined, undefined, { schedulerUpdateMode: 'render' });

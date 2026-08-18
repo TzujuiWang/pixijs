@@ -1157,6 +1157,12 @@ export class EventBoundary
 
         const trackingData = this.trackingData(from.pointerId);
         const pressTargets = Object.values(trackingData.pressTargetsByButton);
+
+        for (const button in trackingData.pressTargetsByButton)
+        {
+            delete trackingData.pressTargetsByButton[button];
+        }
+
         const targets: Container[] = [];
 
         for (let i = 0; i < pressTargets.length; i++)
@@ -1183,11 +1189,6 @@ export class EventBoundary
             }
 
             this.freeEvent(e);
-        }
-
-        for (const button in trackingData.pressTargetsByButton)
-        {
-            delete trackingData.pressTargetsByButton[button];
         }
     }
 
